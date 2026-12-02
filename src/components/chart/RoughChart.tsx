@@ -57,64 +57,86 @@ function resolveColor(value: string, fallback = "#666"): string {
 }
 
 /**
- * 让长时间窗不把几千个采样硬挤进几百个像素。
+ * 让长时间窗不把几千个采样硬挤进几百个像素，同时确保多任务场景下分桶数不随任务数坍塌。
  *
- * 不能简单每 N 点取一个：那会漏掉瞬时延迟尖峰，也会跨过失败采样把本该断开的线
- * 连起来。这里按宽度分桶，每个序列都保留桶内峰值、谷值和一个 null 断点；同一时间
- * 索引只存一次，最后仍是严格对齐的 uPlot 数据。
+ * 按时间等宽分桶（桶数固定由渲染宽度决定，与 series.length 无关）：
+ * - 桶内无任何有效采样时输出 null（保留真实断网/全丢包断点）；
+ * - 桶内存在有效采样时默认取均值（保持基线平稳），若某侧极值偏离均值超过 30%
+ *   则输出该极值以保留真实延迟尖峰，不让零星丢包或边缘采样把连续线切碎。
  */
-function downsampleAligned(
+// eslint-disable-next-line react-refresh/only-export-components
+export function downsampleAligned(
   timestamps: number[],
   series: ChartSeries[],
   limit: number,
 ): { timestamps: number[]; series: ChartSeries[] } {
   const count = timestamps.length;
-  if (count <= limit || count <= 2 || series.length === 0) {
+  const bucketCount = Math.max(2, Math.floor(limit));
+  if (count <= bucketCount || count <= 2 || series.length === 0) {
     return { timestamps, series };
   }
 
-  const perBucket = Math.max(1, series.length * 3);
-  const bucketCount = Math.max(1, Math.floor((limit - 2) / perBucket));
-  const indices = new Set<number>([0, count - 1]);
+  const first = timestamps[0];
+  const last = timestamps[count - 1];
+  const span = last - first;
+  if (!(span > 0)) {
+    return { timestamps, series };
+  }
 
-  for (let bucket = 0; bucket < bucketCount; bucket++) {
-    const start = 1 + Math.floor((bucket * (count - 2)) / bucketCount);
-    const end = Math.min(
-      count - 1,
-      1 + Math.floor(((bucket + 1) * (count - 2)) / bucketCount),
-    );
+  const bucketDuration = span / bucketCount;
+  const timeSum = new Float64Array(bucketCount);
+  const timeCount = new Int32Array(bucketCount);
+  const seriesCount = series.length;
+  const valueSum = series.map(() => new Float64Array(bucketCount));
+  const valueCount = series.map(() => new Int32Array(bucketCount));
+  const valueMin = series.map(() => new Float64Array(bucketCount).fill(Number.POSITIVE_INFINITY));
+  const valueMax = series.map(() => new Float64Array(bucketCount).fill(Number.NEGATIVE_INFINITY));
 
-    for (const item of series) {
-      let minIndex = -1;
-      let maxIndex = -1;
-      let nullIndex = -1;
+  for (let i = 0; i < count; i++) {
+    const rawBucket = Math.floor((timestamps[i] - first) / bucketDuration);
+    const bucket = Math.min(bucketCount - 1, Math.max(0, rawBucket));
+    timeSum[bucket] += timestamps[i];
+    timeCount[bucket] += 1;
 
-      for (let index = start; index < end; index++) {
-        const value = item.values[index];
-        if (value == null) {
-          if (nullIndex === -1) nullIndex = index;
-          continue;
-        }
-        if (minIndex === -1 || value < (item.values[minIndex] as number)) {
-          minIndex = index;
-        }
-        if (maxIndex === -1 || value > (item.values[maxIndex] as number)) {
-          maxIndex = index;
-        }
+    for (let s = 0; s < seriesCount; s++) {
+      const value = series[s].values[i];
+      if (value != null && Number.isFinite(value)) {
+        valueSum[s][bucket] += value;
+        valueCount[s][bucket] += 1;
+        if (value < valueMin[s][bucket]) valueMin[s][bucket] = value;
+        if (value > valueMax[s][bucket]) valueMax[s][bucket] = value;
       }
-
-      if (minIndex !== -1) indices.add(minIndex);
-      if (maxIndex !== -1) indices.add(maxIndex);
-      if (nullIndex !== -1) indices.add(nullIndex);
     }
   }
 
-  const ordered = [...indices].sort((a, b) => a - b);
+  const outTimestamps: number[] = [];
+  const outValues: (number | null)[][] = series.map(() => []);
+
+  for (let bucket = 0; bucket < bucketCount; bucket++) {
+    const tCount = timeCount[bucket];
+    if (tCount === 0) continue;
+    outTimestamps.push(Math.round(timeSum[bucket] / tCount));
+
+    for (let s = 0; s < seriesCount; s++) {
+      const vCount = valueCount[s][bucket];
+      if (vCount === 0) {
+        outValues[s].push(null);
+        continue;
+      }
+      const mean = valueSum[s][bucket] / vCount;
+      const upDev = valueMax[s][bucket] - mean;
+      const downDev = mean - valueMin[s][bucket];
+      const extDev = Math.max(upDev, downDev);
+      const isSpike = mean > 0 && extDev > mean * 0.3;
+      outValues[s].push(isSpike ? (upDev >= downDev ? valueMax[s][bucket] : valueMin[s][bucket]) : mean);
+    }
+  }
+
   return {
-    timestamps: ordered.map((index) => timestamps[index]),
-    series: series.map((item) => ({
+    timestamps: outTimestamps,
+    series: series.map((item, s) => ({
       ...item,
-      values: ordered.map((index) => item.values[index]),
+      values: outValues[s],
     })),
   };
 }
@@ -130,7 +152,7 @@ export function RoughChart({
   const { i18n } = useTranslation();
   const currentLocale = i18n.language || "en";
   const containerRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(600);
+  const [width, setWidth] = useState(0);
   const [fontsReady, setFontsReady] = useState(
     () => typeof document === "undefined" || !document.fonts,
   );
@@ -175,7 +197,7 @@ export function RoughChart({
         ? downsampleAligned(
             timestamps,
             series,
-            Math.max(120, Math.floor(width / 2)),
+            Math.max(120, Math.min(240, Math.floor(width / 2))),
           )
         : { timestamps, series },
     [adaptiveDensity, series, timestamps, width],
@@ -198,6 +220,7 @@ export function RoughChart({
     const duration = Math.max(0, lastTime - firstTime);
     const showSeconds = duration <= 10 * 60;
     const showDate = duration > 12 * 60 * 60;
+    const isNarrow = width < 420;
     const timeFormatter = new Intl.DateTimeFormat(currentLocale, {
       hour: "2-digit",
       minute: "2-digit",
@@ -208,13 +231,17 @@ export function RoughChart({
       month: "numeric",
       day: "numeric",
     });
-    const axisFont =
-      '17px "Architects Daughter", "LXGW WenKai Subset", ui-sans-serif, system-ui, sans-serif';
+    const axisFont = isNarrow
+      ? '14px "Architects Daughter", "LXGW WenKai Subset", ui-sans-serif, system-ui, sans-serif'
+      : '17px "Architects Daughter", "LXGW WenKai Subset", ui-sans-serif, system-ui, sans-serif';
 
-    // 跨点连线阈值：短窗口/非压缩模式下至少 10 分钟（600秒）。
-    // 正常 ping 探测间隔一般在 10s~180s，10 分钟足以为同一任务跨过由其他任务时间戳造成的空隙。
-    // 长时间大跨度断点（如整片掉线 1~2 小时）超过该阈值，将保持断开，不虚假连线。
-    const maxGapSeconds = Math.max(600, duration / 25);
+    // 跨点连线阈值：短窗口/非压缩模式下至少 10 分钟（600秒），在抽稀时同时覆盖桶宽，
+    // 确保正常探测间隔平滑连线，遇到大跨度掉线则保持断开。
+    const bucketSeconds =
+      adaptiveDensity && sampled.timestamps.length > 1
+        ? duration / Math.max(1, sampled.timestamps.length - 1)
+        : 0;
+    const maxGapSeconds = Math.max(600, duration / 25, bucketSeconds * 3);
 
     return {
       width,
@@ -232,11 +259,21 @@ export function RoughChart({
           grid: { stroke: gridColor, width: 0.8, dash: [2, 8] },
           ticks: { stroke: gridColor, width: 1, size: 4 },
           font: axisFont,
-          size: 46,
+          size: isNarrow ? 38 : 46,
           gap: 10,
           // uPlot 的默认日期轴会把日期拆成第二行，多个小图并排时显得零碎。
           // 这里统一成稀疏单行：实时带秒，日内只显示时分，长窗口补月/日。
-          space: duration > 12 * 60 * 60 ? 148 : showSeconds ? 116 : 104,
+          space: isNarrow
+            ? showDate
+              ? 112
+              : showSeconds
+                ? 88
+                : 74
+            : showDate
+              ? 148
+              : showSeconds
+                ? 116
+                : 104,
           values: (_self, splits) =>
             splits.map((value) => {
               const date = new Date(value * 1_000);
@@ -250,7 +287,7 @@ export function RoughChart({
           ticks: { stroke: gridColor, width: 1 },
           font: axisFont,
           // 够宽才不会把「16Mbps」这类标签从左边裁掉半个字符
-          size: 86,
+          size: isNarrow ? 64 : 86,
           values: formatValue
             ? (_self, splits) => splits.map((v) => formatValue(v))
             : undefined,
@@ -334,6 +371,7 @@ export function RoughChart({
     formatValue,
     fontsReady,
     currentLocale,
+    adaptiveDensity,
   ]);
 
   return (

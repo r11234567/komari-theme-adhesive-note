@@ -1471,7 +1471,7 @@ a.km-node-card:focus-visible {
 
 .km-instance-charts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
   gap: 24px;
 }
 
@@ -1481,16 +1481,21 @@ a.km-node-card:focus-visible {
 
 @media (max-width: 760px) {
   .km-instance-charts {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .km-instance-sheet > .km-card-body {
     padding: 24px 20px 20px;
+  }
+  .km-chart-card {
+    padding: 16px 14px 14px;
   }
 }
 
 /* 图表也画在独立撕下的纸上，与首页复用同一套纸面分层。 */
 .km-chart-card {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
   padding: 20px 22px 16px;
   isolation: isolate;
 }
@@ -1651,7 +1656,10 @@ a.km-node-card:focus-visible {
 
 .km-load-chart {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 220px;
+  overflow: hidden;
 }
 
 /* uPlot 自带样式偏向常规仪表盘，这里统一到本主题的字体与墨色 */
