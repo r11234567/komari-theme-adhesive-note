@@ -27,6 +27,7 @@ import {
   formatUptime,
   shortenOS,
   toPercent,
+  trafficUnitFromLimitBytes,
   type TrafficQuotaResult,
 } from "@/lib/format";
 
@@ -279,6 +280,7 @@ function PaperCardImpl({ node, status, appearanceIndex, useSheet }: Props) {
   // 服务端在不同版本用过 net_total_out / net_total_up 两种命名
   const trafficOut = status?.net_total_up ?? status?.net_total_out ?? 0;
   const trafficIn = status?.net_total_down ?? 0;
+  const trafficUnit = trafficUnitFromLimitBytes(node.traffic_limit);
   const remainingDays = expiryDays(node.expired_at);
   const trafficResetText = formatTrafficResetCountdown(
     status?.traffic_next_reset || node.traffic_next_reset,
@@ -423,8 +425,8 @@ function PaperCardImpl({ node, status, appearanceIndex, useSheet }: Props) {
         {/* 累计流量上下成组，内容高度与右侧的到期 + 运行时长自然平衡 */}
         <CardBottom
           remainingDays={remainingDays}
-          trafficOutText={formatTraffic(trafficOut)}
-          trafficInText={formatTraffic(trafficIn)}
+          trafficOutText={formatTraffic(trafficOut, trafficUnit)}
+          trafficInText={formatTraffic(trafficIn, trafficUnit)}
           trafficResetText={trafficResetText}
           trafficQuota={trafficQuota}
           uptimeValue={uptime.value}

@@ -37,6 +37,7 @@ import {
   formatSpeedAxis,
   formatTraffic,
   formatTrafficResetCountdown,
+  trafficUnitFromLimitBytes,
   formatUptime,
   shortenOS,
   toPercent,
@@ -521,6 +522,7 @@ export function InstancePage() {
     live?.net_total_down ?? 0,
     live?.traffic_used,
   );
+  const trafficUnit = trafficUnitFromLimitBytes(node.traffic_limit);
   const recordsDisabled = settings?.record_enabled === false;
 
   const paperStyle = {
@@ -687,10 +689,10 @@ export function InstancePage() {
               {t("metric.trafficOut")}
             </span>
             <b className="km-stat-value km-num">
-              {formatTraffic(live?.net_total_up ?? 0)}
+              {formatTraffic(live?.net_total_up ?? 0, trafficUnit)}
             </b>
             <span className="km-stat-meta km-num">
-              ↓ {formatTraffic(live?.net_total_down ?? 0)}
+              ↓ {formatTraffic(live?.net_total_down ?? 0, trafficUnit)}
             </span>
             {trafficQuota ? (
               <span
