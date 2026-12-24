@@ -31,32 +31,57 @@ export function formatBytes(bytes: number, gap = ""): string {
   return `${short(value)}${gap}${BYTE_UNITS[unit]}`;
 }
 
-/**
- * 十进制 GB 换算基数（1 GB = 1,000,000,000 字节）。
- * 与 Komari 后端及各主流云厂商流量计费口径保持一致（特指流量使用十进制 GB）。
- */
-export const TRAFFIC_GB_BYTES = 1_000_000_000;
+export type TrafficUnit = "GB" | "GiB";
 
 /**
- * 计费/网络总流量格式化（十进制 GB 口径）。
- *
- * 后端与官方前端将流量口径统一定为十进制 GB（1 GB = 1,000,000,000 字节），
- * 避免像 1024 进制（GiB）那样导致 1000 GB 显额显示为 931 GB。
- * 保留最多两位小数并自动剔除末尾多余的 0（如 1000 GB, 63.9 GB, 2.41 GB, 0 GB）。
+ * 十进制 GB 与二进制 GiB 换算基数。
+ * 计费流量跟随节点配额单位：GB/TB 配额使用十进制 GB（1,000,000,000），
+ * GiB/TiB 配额使用二进制 GiB（1,073,741,824）。
  */
-export function formatTraffic(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 GB";
-  const gb = Math.max(0, bytes) / TRAFFIC_GB_BYTES;
-  if (gb > 0 && gb < 0.01) {
-    return "<0.01 GB";
+export const TRAFFIC_GB_BYTES = 1_000_000_000;
+export const TRAFFIC_GIB_BYTES = 1_073_741_824;
+const TRAFFIC_MIB_BYTES = 1_048_576;
+const TRAFFIC_DECIMAL_STEP_BYTES = 10_000_000;
+
+export function trafficUnitFromLimitBytes(bytes?: number | null): TrafficUnit {
+  if (bytes == null || !Number.isSafeInteger(bytes) || bytes <= 0) return "GB";
+  if (bytes % TRAFFIC_GIB_BYTES === 0) return "GiB";
+  if (bytes % TRAFFIC_GB_BYTES === 0) return "GB";
+  if (
+    bytes % TRAFFIC_MIB_BYTES === 0 &&
+    bytes % TRAFFIC_DECIMAL_STEP_BYTES !== 0
+  ) {
+    return "GiB";
   }
-  const fixed = gb.toFixed(2);
+  if (
+    bytes % TRAFFIC_DECIMAL_STEP_BYTES !== 0 &&
+    Math.round(Number((bytes / TRAFFIC_GIB_BYTES).toFixed(2)) * TRAFFIC_GIB_BYTES) ===
+      bytes
+  ) {
+    return "GiB";
+  }
+  return "GB";
+}
+
+/**
+ * 计费/网络总流量格式化（默认十进制 GB，传入 unit="GiB" 时按二进制 GiB）。
+ * 保留最多两位小数并自动剔除末尾多余的 0（如 1000 GB, 63.9 GB, 2.41 GiB, 0 GB）。
+ */
+export function formatTraffic(bytes: number, unit: TrafficUnit = "GB"): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return `0 ${unit}`;
+  const divisor = unit === "GiB" ? TRAFFIC_GIB_BYTES : TRAFFIC_GB_BYTES;
+  const val = Math.max(0, bytes) / divisor;
+  if (val > 0 && val < 0.01) {
+    return `<0.01 ${unit}`;
+  }
+  const fixed = val.toFixed(2);
   const clean = fixed.replace(/\.?0+$/, "");
-  return `${clean || "0"} GB`;
+  return `${clean || "0"} ${unit}`;
 }
 
 /** 兼容官方前端方法名 */
-export const formatTrafficGB = formatTraffic;
+export const formatTrafficGB = (bytes: number): string =>
+  formatTraffic(bytes, "GB");
 
 /**
  * 字节/秒 → `952 bps` / `1.52 Kbps`。
@@ -242,13 +267,14 @@ export function calculateTrafficUsage(
       ? billableBytes
       : computeBillableTraffic(trafficLimitType, up, down);
   const percent = toPercent(used, trafficLimit);
+  const unit = trafficUnitFromLimitBytes(trafficLimit);
   return {
     hasLimit: true,
     limit: trafficLimit,
     used,
     percent,
-    limitText: formatTraffic(trafficLimit),
-    usedText: formatTraffic(used),
+    limitText: formatTraffic(trafficLimit, unit),
+    usedText: formatTraffic(used, unit),
   };
 }
 
